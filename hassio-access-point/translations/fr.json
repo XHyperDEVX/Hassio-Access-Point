@@ -68,6 +68,10 @@
 			"name": "Autoriser l'accès internet",
 			"description": "Autoriser ou non l'accès internet au appreils connectés."
 		},
+		"client_domain_access": {
+			"name": "Exceptions de domaines par appareil",
+			"description": "Liste d'entrées client_ip et domains. Active uniquement si l'accès Internet est désactivé. Utilise des IPv4 fixes et des noms d'hôte exacts. Autorise les IPv4 publiques résolues, pas les sites individuels partageant une IP. Le DNS personnalisé reste disponible ; voir les limites dans le README."
+		},
 		"client_dns_override": {
 			"name": "Client DNS",
 			"description": "Liste d'adresses IP de serveur DNS à utiliser. Si vide, utilisera les serveurs DNS par défaut de Home Assisstant."

@@ -1,12 +1,24 @@
 #!/usr/bin/with-contenv bashio
 
-# SIGTERM-handler this funciton will be executed when the container receives the SIGTERM signal (when stopping)
+# Stop workers before removing the domain firewall (the AP must be down first).
 term_handler(){
-	logger "Stopping Hass.io Access Point" 0
-	ifdown $INTERFACE
-	ip link set $INTERFACE down
-	ip addr flush dev $INTERFACE
-	exit 0
+    local status=${1:-0}
+    trap '' SIGTERM SIGINT
+    logger "Stopping Hass.io Access Point" 0
+    if [ -n "${HOSTAPD_PID:-}" ]; then
+        kill "$HOSTAPD_PID" 2>/dev/null || true
+        wait "$HOSTAPD_PID" 2>/dev/null || true
+    fi
+    if [ -n "${DOMAIN_ACCESS_PID:-}" ]; then
+        kill "$DOMAIN_ACCESS_PID" 2>/dev/null || true
+        wait "$DOMAIN_ACCESS_PID" 2>/dev/null || true
+    fi
+    ifdown "$INTERFACE" || true
+    if ip link set "$INTERFACE" down; then
+        python3 /domain-access.py cleanup || logger "Domain firewall cleanup failed; restrictive rules retained." 0
+    fi
+    ip addr flush dev "$INTERFACE" || true
+    exit "$status"
 }
 
 # Logging function to set verbosity of output to addon log
@@ -81,7 +93,7 @@ logger "Run command: ip link set $INTERFACE up" 1
 ip link set $INTERFACE up
 
 # Setup signal handlers
-trap 'term_handler' SIGTERM
+trap 'term_handler' SIGTERM SIGINT
 
 # Enforces required env variables
 required_vars=(ssid wpa_passphrase channel address netmask broadcast)
@@ -237,6 +249,16 @@ else
     fi
 fi
 
+# Optional domain exceptions. Install the guard before starting any AP clients.
+if ! python3 /domain-access.py setup; then
+    logger "Unable to configure domain access; refusing to start the AP." 0
+    term_handler 1
+fi
+if jq -e '.client_internet_access == false and ((.client_domain_access // []) | length > 0)' "$CONFIG_PATH" >/dev/null; then
+    python3 /domain-access.py watch &
+    DOMAIN_ACCESS_PID=$!
+fi
+
 # Start dnsmasq if DHCP is enabled in config
 if $(bashio::config.true "dhcp"); then
     logger "## Starting dnsmasq daemon" 1
@@ -246,7 +268,20 @@ fi
 logger "## Starting hostapd daemon" 1
 # If debug level is greater than 1, start hostapd in debug mode
 if [ $DEBUG -gt 1 ]; then
-    hostapd -d /hostapd.conf & wait ${!}
+    hostapd -d /hostapd.conf &
 else
-    hostapd /hostapd.conf & wait ${!}
+    hostapd /hostapd.conf &
+fi
+HOSTAPD_PID=$!
+if [ -n "${DOMAIN_ACCESS_PID:-}" ]; then
+    # Stop the AP if either worker dies; never keep an unsupervised firewall updater.
+    wait -n "$HOSTAPD_PID" "$DOMAIN_ACCESS_PID" || true
+    logger "hostapd or the domain access worker exited; stopping the AP." 0
+    term_handler 1
+else
+    if wait "$HOSTAPD_PID"; then
+        term_handler 0
+    else
+        term_handler $?
+    fi
 fi

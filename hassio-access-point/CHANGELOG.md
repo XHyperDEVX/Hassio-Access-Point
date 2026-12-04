@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.4.6]
+
+### Added
+- Optional `client_domain_access` exceptions per fixed client IPv4 address, active only when `client_internet_access` is false.
+- Separate nftables guard, scoped NAT and periodically refreshed destination sets with DNS TTL expiration; IPv6 forwarding is blocked while exceptions are active.
+- Preserved custom DNS configuration without DNS interception or domain filtering. Configured upstreams remain reachable on TCP/UDP port 53 by the selected clients.
+- Worker supervision, validation, tests and documentation of shared-IP/CDN, DNS and IP-identity limitations.
+
 ## [0.5.4] - 2025-11-03
 
 ### Added

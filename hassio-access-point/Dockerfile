@@ -14,13 +14,17 @@ RUN apk update && \
         net-tools \
         sudo \
         dnsmasq \
-        iptables && \
+        iptables \
+        nftables \
+        python3 \
+        py3-dnspython && \
     rm -rf /var/cache/apk/*
 
 COPY hostapd.conf /
 COPY dnsmasq.conf /
 
 COPY run.sh /
-RUN chmod a+x /run.sh
+COPY domain-access.py /
+RUN chmod a+x /run.sh && python3 -m py_compile /domain-access.py
 
 CMD [ "/run.sh" ]

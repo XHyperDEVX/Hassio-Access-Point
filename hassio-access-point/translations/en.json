@@ -68,6 +68,10 @@
 			"name": "Enable Internet Access",
 			"description": "Whether to allow internet access for clients"
 		},
+		"client_domain_access": {
+			"name": "Per-client Domain Exceptions",
+			"description": "List of client_ip and domains entries. Only active when Internet Access is disabled. Uses fixed IPv4 device addresses and exact hostnames. Allows their resolved public IPv4 addresses, not individual websites on shared IPs. Custom DNS remains available; see README for limitations."
+		},
 		"client_dns_override": {
 			"name": "Client DNS ",
 			"description": "A list of DNS server IPs to use. If empty, will use Homeassistant's default DNS servers."
