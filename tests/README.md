@@ -34,15 +34,17 @@ Alternatively use the system Python if dnspython is installed there. Without `HA
 
 It checks actual nftables syntax/application, NAT, per-client destination isolation, denying unlisted clients/addresses despite permissive host rules, unrestricted DNS names over custom UDP/TCP DNS, IPv6 bypass prevention, expiry of an existing UDP connection, restart rule replacement and cleanup without deleting unrelated rules.
 
+The published-service regression test simulates Docker DNAT from `192.168.99.1:1887` to a private backend on port 1883. It checks TCP request/reply access for listed and unlisted clients with an empty Internet destination set, and verifies that direct private-IP access, DNAT on a different original address, and DNAT to a public backend are still blocked. This tests the network transport, not a real MQTT broker or Docker daemon. These regression tests also have **not been executed here**.
+
 If the test process is forcibly killed, temporary namespaces may remain. Identify the exact `hap-test-<PID>-r/-c/-s` names with `ip netns list`, stop processes in those namespaces and remove only those test namespaces.
 
 ## Home Assistant acceptance checklist
 
-After building/installing version 0.5.4.6 on a test host:
+After building/installing version 0.5.4.7 on a test host:
 
 1. Save the new nested `client_domain_access` list using the add-on YAML editor. Reserve the selected IP and verify the device's actual IP, default gateway and DHCP-provided custom DNS servers.
 2. With Internet access false and the list empty, verify unchanged prior behavior; with Internet access true and entries present, verify unrestricted prior Internet access and no `inet hassio_ap_domains` table.
-3. With Internet access false and entries present, verify allowed real endpoints for each selected client, blocked unlisted destinations (on **different IPs**), and no grants for unlisted clients. Check `nft list table inet hassio_ap_domains` in the add-on's network namespace. Remember that local access to HA itself is not filtered.
+3. With Internet access false and entries present, verify allowed real endpoints for each selected client, blocked unlisted destinations (on **different IPs**), and no Internet grants for unlisted clients. Check `nft list table inet hassio_ap_domains` in the add-on's network namespace. Verify native host services and a real MQTT connection to the AP IP's Docker-published port (e.g. `192.168.99.1:1887`) from both a listed and an unlisted client. Local service access must not depend on DNS grants. Confirm direct access to the private container IP remains blocked.
 4. Resolve an unlisted domain through the configured custom DNS server over both UDP and TCP: DNS should still answer, but connecting to an unlisted destination IP should fail. Test the DHCP-disabled/manual-client configuration too.
 5. Check IPv6 forwarding is denied. Test an already-open disallowed connection after enabling exceptions, and revoke a grant while a connection is open.
 6. Simulate upstream DNS failure: existing addresses must expire at their own TTL, without unrestricted fallback. Restore DNS and verify recovery. Stop/kill the updater and confirm the add-on stops the AP.

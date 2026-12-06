@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.4.7]
+
+### Fixed
+- Preserve access to services published on the configured AP IPv4 address (e.g. MQTT on `192.168.99.1:1887`) while domain exceptions are active. Docker DNAT changes the destination before the forwarding guard; match the original AP destination and allow the private backend plus tracked replies.
+- This local-service exception applies to all AP clients, like direct host access. It does not grant direct access to private networks or exempt DNAT to public Internet addresses. No additional domain configuration is required.
+- Added unit and namespace regression tests for published TCP ports, listed/unlisted clients, and rejection of unrelated private/public destinations.
+
 ## [0.5.4.6]
 
 ### Added

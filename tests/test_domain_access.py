@@ -147,7 +147,7 @@ class FirewallTests(unittest.TestCase):
                          f"flush set inet {access.TABLE} destinations\n")
 
     def test_guard_has_no_unconditional_established_bypass(self):
-        script = access.firewall("wlan0", {"192.168.99.10": {"api.example.com"}}, ["1.1.1.1"])
+        script = access.firewall("wlan0", {"192.168.99.10": {"api.example.com"}}, ["1.1.1.1"], "192.168.99.1")
         self.assertIn("hook forward priority -10", script)
         self.assertIn("flags timeout", script)
         self.assertIn("ct original ip saddr . ct original ip daddr @destinations accept", script)
@@ -155,6 +155,32 @@ class FirewallTests(unittest.TestCase):
         self.assertEqual(script.count("counter drop"), 2)
         self.assertNotIn("ct state established,related accept", script)
         self.assertNotIn("ip6", script)  # IPv6 reaches the unconditional drops.
+
+    def test_published_host_services_require_dnat_to_a_private_backend(self):
+        script = access.firewall("wlan0", {"192.168.88.10": {"api.example.com"}}, ["1.1.1.1"], "192.168.88.1")
+        outbound = script.split("chain outbound {", 1)[1].split("chain inbound {", 1)[0]
+        inbound = script.split("chain inbound {", 1)[1].split("chain forward {", 1)[0]
+        private = "{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 }"
+        self.assertIn("ct direction original ct status dnat ct original ip daddr 192.168.88.1 "
+                      f"ip daddr {private} counter accept", outbound)
+        self.assertIn("ct direction reply ct state { established, related } ct status dnat "
+                      f"ct original ip daddr 192.168.88.1 ct reply ip saddr {private} counter accept", inbound)
+        for chain in (outbound, inbound):
+            self.assertLess(chain.index("ct state invalid drop"), chain.index("ct status dnat"))
+            self.assertLess(chain.index("ct status dnat"), chain.index("counter drop"))
+        self.assertNotIn("192.168.99.1", script)  # Use the configured address, not a fixed default.
+
+    def test_published_host_address_is_validated(self):
+        with self.assertRaises(ValueError):
+            access.firewall("wlan0", {"192.168.99.10": {"api.example.com"}}, ["1.1.1.1"], "192.168.99.1; accept")
+
+    def test_setup_receives_configured_host_address(self):
+        with patch.object(access.sys, "argv", ["domain-access.py", "setup"]), \
+                patch.object(access.Path, "read_text", return_value=json.dumps(OPTIONS)), \
+                patch.object(access, "dns_servers", return_value=["1.1.1.1"]), \
+                patch.object(access, "setup") as setup:
+            access.main()
+        setup.assert_called_once_with("wlan0", {"192.168.99.10": {"api.example.com"}}, ["1.1.1.1"], "192.168.99.1")
 
     def test_only_owned_forward_rules_removed(self):
         listing = ('-P FORWARD DROP\n-A FORWARD -i old0 -m comment --comment "ap-addon-domains" -j ACCEPT\n'
@@ -180,7 +206,7 @@ class FirewallTests(unittest.TestCase):
                 patch.object(access, "nft", side_effect=lambda script: events.append(("guard", script))), \
                 patch.object(access, "remove_forward_rules", side_effect=lambda: events.append(("remove", ""))), \
                 patch.object(access, "command", side_effect=lambda args: events.append(("permit", args))):
-            access.setup("wlan0", {"192.168.99.10": {"api.example.com"}}, ["1.1.1.1"])
+            access.setup("wlan0", {"192.168.99.10": {"api.example.com"}}, ["1.1.1.1"], "192.168.99.1")
         self.assertEqual([event[0] for event in events], ["guard", "remove", "permit", "permit"])
         self.assertTrue(events[0][1].startswith(f"delete table inet {access.TABLE}\n"))
 

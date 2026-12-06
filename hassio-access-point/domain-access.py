@@ -131,7 +131,14 @@ def dns_servers(options):
     return result
 
 
-def firewall(interface, clients, servers):
+def firewall(interface, clients, servers, gateway):
+    gateway = str(ipaddress.IPv4Address(gateway))
+    private_backends = "{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 }"
+    # Docker DNAT runs before FORWARD: published host ports now target a
+    # container IP. Preserve access only when the ORIGINAL target was the AP
+    # address and the translated backend is private, not for arbitrary LAN
+    # destinations or DNAT to the Internet. Apply this to all AP clients, like
+    # direct host access via INPUT; Internet grants remain client-specific.
     # An earlier nft hook drops disallowed traffic even if Docker/HA already
     # accepts established connections. IPv6 has no exception and is dropped.
     # The conntrack original tuple also admits related ICMP errors (e.g. PMTU).
@@ -150,12 +157,14 @@ def firewall(interface, clients, servers):
     }}
     chain outbound {{
         ct state invalid drop
+        ct direction original ct status dnat ct original ip daddr {gateway} ip daddr {private_backends} counter accept
         ip saddr @clients ip daddr @resolvers meta l4proto {{ tcp, udp }} th dport 53 accept
         ip saddr . ip daddr @destinations accept
         counter drop
     }}
     chain inbound {{
         ct state invalid drop
+        ct direction reply ct state {{ established, related }} ct status dnat ct original ip daddr {gateway} ct reply ip saddr {private_backends} counter accept
         ct direction reply ct state {{ established, related }} ct original ip saddr . ct original ip daddr @destinations accept
         ct direction reply ct state {{ established, related }} ct original ip saddr @clients ct original ip daddr @resolvers ct protocol {{ tcp, udp }} ct original proto-dst 53 accept
         counter drop
@@ -173,12 +182,12 @@ def firewall(interface, clients, servers):
 """
 
 
-def setup(interface, clients, servers):
+def setup(interface, clients, servers, gateway):
     if Path(f"/sys/class/net/{interface}/master").exists():
         raise ValueError("Domain exceptions require a routed AP, not a bridge/bond member")
     if Path("/proc/sys/net/ipv4/ip_forward").read_text().strip() != "1":
         raise ValueError("IPv4 forwarding is disabled on the host")
-    script = firewall(interface, clients, servers)
+    script = firewall(interface, clients, servers, gateway)
     if table_exists():
         script = f"delete table inet {TABLE}\n" + script
     # Replacement is one transaction: no unguarded interval, no stale grants.
@@ -301,7 +310,7 @@ def main():
     interface, clients = settings
     servers = dns_servers(options)
     if mode == "setup":
-        setup(interface, clients, servers)
+        setup(interface, clients, servers, options["address"])
     else:
         watch(clients, servers)
 

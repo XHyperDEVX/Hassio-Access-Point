@@ -41,9 +41,15 @@ class Echo(socketserver.BaseRequestHandler):
         wire, sock = self.request
         sock.sendto(wire, self.client_address)
 
+class StreamEcho(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.request.settimeout(2)
+        self.wfile.write(self.rfile.readline(256))
+
 servers = [socketserver.ThreadingUDPServer(("198.18.0.2", 53), UDP),
            socketserver.ThreadingTCPServer(("198.18.0.2", 53), TCP),
-           socketserver.ThreadingUDPServer(("93.184.216.34", 9999), Echo)]
+           socketserver.ThreadingUDPServer(("93.184.216.34", 9999), Echo),
+           socketserver.ThreadingTCPServer(("0.0.0.0", 1883), StreamEcho)]
 for server in servers:
     threading.Thread(target=server.serve_forever, daemon=True).start()
 print("ready", flush=True)
@@ -84,8 +90,8 @@ class NetworkTest(unittest.TestCase):
         for namespace, interface, addresses in (
             (self.router, "ap0", ["192.168.99.1/24", "fd42:99::1/64"]),
             (self.client, "client0", ["192.168.99.10/24", "192.168.99.11/24", "192.168.99.12/24", "fd42:99::10/64"]),
-            (self.router, "wan0", ["198.18.0.1/24", "fd42:10::1/64"]),
-            (self.server, "server0", ["198.18.0.2/24", "fd42:10::2/64"]),
+            (self.router, "wan0", ["198.18.0.1/24", "172.30.33.1/24", "fd42:10::1/64"]),
+            (self.server, "server0", ["198.18.0.2/24", "172.30.33.2/24", "fd42:10::2/64"]),
             (self.server, "lo", ["93.184.216.34/32", "93.184.216.35/32", "93.184.216.36/32", "2001:db8::2/128"]),
         ):
             for address in addresses:
@@ -98,6 +104,7 @@ class NetworkTest(unittest.TestCase):
         self.ns(self.client, "ip", "-6", "route", "add", "default", "via", "fd42:99::1")
         self.ns(self.router, "ip", "route", "add", "93.184.216.0/24", "via", "198.18.0.2")
         self.ns(self.router, "ip", "-6", "route", "add", "2001:db8::/64", "via", "fd42:10::2")
+        self.ns(self.server, "ip", "route", "add", "192.168.99.0/24", "via", "172.30.33.1")
         self.ns(self.server, "ip", "-6", "route", "add", "fd42:99::/64", "via", "fd42:10::1")
         self.ns(self.router, "sysctl", "-w", "net.ipv4.ip_forward=1", "net.ipv6.conf.all.forwarding=1")
         # Deliberately permissive pre-existing rules must not bypass the guard.
@@ -134,10 +141,57 @@ class NetworkTest(unittest.TestCase):
                 "assert a[0].address == '93.184.216.35'\n")
         return self.ns(self.client, sys.executable, "-c", code)
 
+    def tcp_probe(self, client, target, port, allowed=True):
+        # Test TCP request/reply transport, not MQTT application semantics.
+        self.ns(self.client, sys.executable, "-c", f"""
+import socket
+try:
+    with socket.create_connection(({target!r}, {port}), timeout=1,
+                                  source_address=({client!r}, 0)) as sock:
+        sock.sendall(b'published-service-test\\n')
+        with sock.makefile('rb') as stream:
+            assert stream.readline() == b'published-service-test\\n'
+except socket.timeout:
+    if {allowed!r}:
+        raise
+else:
+    assert {allowed!r}, 'Disallowed connection passed the firewall'
+""")
+
+    def test_published_host_port_with_internet_blocked(self):
+        # Simulate Docker: AP:1887 -> private container:1883. Also install
+        # counterexamples to ensure neither arbitrary DNAT nor LAN is opened.
+        for original, port, backend in (
+            ("192.168.99.1", 1887, "172.30.33.2"),
+            ("198.18.0.1", 1887, "172.30.33.2"),
+            ("192.168.99.1", 1888, "93.184.216.35"),
+        ):
+            self.ns(self.router, "iptables-nft", "-t", "nat", "-A", "PREROUTING",
+                    "-i", "ap0", "-d", original, "-p", "tcp", "--dport", str(port),
+                    "-j", "DNAT", "--to-destination", backend + ":1883")
+        # No pre-existing global masquerade: only the helper's scoped NAT and
+        # the backend's return route should be necessary.
+        self.ns(self.router, "iptables-nft", "-t", "nat", "-D", "POSTROUTING",
+                "-o", "wan0", "-j", "MASQUERADE")
+        self.tcp_probe("192.168.99.12", "172.30.33.2", 1883)
+        self.tcp_probe("192.168.99.12", "192.168.99.1", 1887)
+        self.tcp_probe("192.168.99.12", "198.18.0.1", 1887)
+        self.tcp_probe("192.168.99.12", "192.168.99.1", 1888)
+        self.router_python("access.setup('ap0', {'192.168.99.12': {'api.github.com', 'valetudo.pool.ntp.org'}}, "
+                           "['198.18.0.2'], '192.168.99.1')\n")
+        # No DNS grants are installed. Both a listed and an unlisted client
+        # retain local service access, just as with a native INPUT service.
+        for client in ("192.168.99.12", "192.168.99.10"):
+            self.tcp_probe(client, "192.168.99.1", 1887)
+            self.tcp_probe(client, "172.30.33.2", 1883, allowed=False)
+            self.tcp_probe(client, "198.18.0.1", 1887, allowed=False)
+            self.tcp_probe(client, "192.168.99.1", 1888, allowed=False)
+            self.tcp_probe(client, "93.184.216.35", 1883, allowed=False)
+
     def test_firewall_dns_isolation_ttl_and_cleanup(self):
         self.assertTrue(self.ping("192.168.99.12", "93.184.216.34"), "IPv4 baseline must work")
         self.assertTrue(self.ping("fd42:99::10", "2001:db8::2"), "IPv6 baseline must work")
-        self.router_python("access.setup('ap0', {'192.168.99.10': {'a.example'}, '192.168.99.11': {'b.example'}}, ['198.18.0.2'])\n")
+        self.router_python("access.setup('ap0', {'192.168.99.10': {'a.example'}, '192.168.99.11': {'b.example'}}, ['198.18.0.2'], '192.168.99.1')\n")
         self.assertFalse(self.ping("192.168.99.10", "93.184.216.34"), "An empty grant set must deny access")
         self.router_python("access.nft(access.destination_update(\n"
                            "    {'192.168.99.10': {'a.example'}, '192.168.99.11': {'b.example'}},\n"
@@ -176,7 +230,7 @@ else:
     raise AssertionError('Expired ESTABLISHED connection still passed')
 """)
         # Restart replaces the old table and leaves no duplicate own rules.
-        self.router_python("access.setup('ap0', {'192.168.99.10': {'a.example'}}, ['198.18.0.2'])\n")
+        self.router_python("access.setup('ap0', {'192.168.99.10': {'a.example'}}, ['198.18.0.2'], '192.168.99.1')\n")
         rules = self.ns(self.router, "iptables-nft", "-S", "FORWARD").stdout
         self.assertEqual(rules.count("ap-addon-domains"), 2)
         self.assertIn("unrelated", rules)
